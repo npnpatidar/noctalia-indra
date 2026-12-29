@@ -90,6 +90,7 @@ Widget settings are edited from the bar widget's settings dialog.
 | `bar_name` | empty | Bar from `bar.order` to exclude. Empty uses the first bar. |
 | `capture_mode` | `all` | `all` captures every output; `focused` captures the focused output. |
 | `indra_ocr_path` | `indra-ocr` | OCR executable, on `PATH` or an absolute path. |
+| `ocr_timeout` | `300` | Seconds before `indra-ocr` is stopped. Range `5`–`3600`. |
 | `grim_path` | `grim` | Screenshot executable, on `PATH` or an absolute path. |
 | `math` | `false` | Pass `--math` to write formulas as LaTeX. |
 | `keep_furniture` | `false` | Pass `--keep-furniture` to keep headers and footers. |
@@ -98,8 +99,9 @@ Widget settings are edited from the bar widget's settings dialog.
 
 ## Notes
 
-- A full-screen OCR can take several seconds. Noctalia caps subprocesses at
-  60 seconds, which is the timeout used here.
+- A full-screen OCR can take several seconds. The widget runs `indra-ocr`
+  detached from Noctalia's 60-second `runAsync` callback limit and polls for an
+  exit marker; `ocr_timeout` controls when the command is stopped.
 - OCR text is copied as `text/plain`.
 - The screenshot is temporary and removed after OCR. If you need to keep it,
   use the manual IPC path with an image file instead.

@@ -27,9 +27,20 @@ local function resolveCommand(value, fallback)
   return command
 end
 
+local function commandAvailable(command)
+  if command:find("/", 1, true) ~= nil then
+    return noctalia.fileExists(command)
+  end
+  return noctalia.commandExists(command)
+end
+
 local indraCommand = resolveCommand(config("indra_ocr_path", "indra-ocr"), "indra-ocr")
 local grimCommand = resolveCommand(config("grim_path", "grim"), "grim")
 local captureMode = config("capture_mode", "all")
+local ocrTimeoutSeconds = ocr.ocrTimeoutSeconds(
+  config("ocr_timeout", ocr.DEFAULT_OCR_TIMEOUT_SECONDS),
+  ocr.DEFAULT_OCR_TIMEOUT_SECONDS
+)
 local wantMath = config("math", false) == true
 local keepFurniture = config("keep_furniture", false) == true
 local notifyEnabled = config("notify", true) ~= false
@@ -47,13 +58,7 @@ local busy = false
 local state = "idle" -- idle | busy | success | error
 local detail = ""
 local resetAt = 0
-
-local function commandAvailable(command)
-  if command:find("/", 1, true) ~= nil then
-    return noctalia.fileExists(command)
-  end
-  return noctalia.commandExists(command)
-end
+local pendingOcr = nil
 
 local function resolveBar()
   local name = barNameSetting
@@ -82,11 +87,18 @@ local function resolveBar()
 end
 
 local missingCommand = nil
-if not commandAvailable(grimCommand) then
-  missingCommand = "grim"
-elseif not commandAvailable(indraCommand) then
-  missingCommand = "indra-ocr"
+
+local function refreshMissingCommand()
+  if not commandAvailable(grimCommand) then
+    missingCommand = "grim"
+  elseif not commandAvailable(indraCommand) then
+    missingCommand = indraCommand
+  else
+    missingCommand = nil
+  end
 end
+
+refreshMissingCommand()
 
 local function render()
   if state == "busy" then
@@ -148,22 +160,56 @@ local function run(sourcePath)
     return
   end
 
+  refreshMissingCommand()
+  if missingCommand ~= nil then
+    local message = noctalia.tr("error.missing_command", { command = missingCommand })
+    setState("error", message)
+    if notifyEnabled then
+      noctalia.notifyError(noctalia.tr("notify.failed.title"), message)
+    end
+    return
+  end
+
   if sourcePath ~= nil and sourcePath:sub(1, 1) == "~" then
     sourcePath = noctalia.expandPath(sourcePath)
   end
 
-  busy = true
+  local dataDir = noctalia.pluginDataDir()
+  if dataDir == nil then
+    local message = noctalia.tr("error.no_data_dir")
+    setState("error", message)
+    if notifyEnabled then
+      noctalia.notifyError(noctalia.tr("notify.failed.title"), message)
+    end
+    return
+  end
+
   local started = noctalia.nowMs()
-  local ownsFile = sourcePath == nil
+  local runDir = dataDir .. "/ocr-" .. tostring(started)
+  local ok, dirError = noctalia.mkdirAll(runDir)
+  if not ok then
+    local message = noctalia.tr("error.output_dir", {
+      reason = tostring(dirError or "unknown error"),
+    })
+    setState("error", message)
+    if notifyEnabled then
+      noctalia.notifyError(noctalia.tr("notify.failed.title"), message)
+    end
+    return
+  end
+
+  busy = true
   local imagePath = sourcePath
+  local stdoutPath = runDir .. "/stdout.txt"
+  local stderrPath = runDir .. "/stderr.txt"
+  local exitPath = runDir .. "/exit.txt"
 
   local function cleanup()
-    if ownsFile and imagePath ~= nil then
-      noctalia.removeFile(imagePath)
-    end
+    noctalia.runAsync({ "rm", "-rf", runDir })
   end
 
   local function fail(message)
+    pendingOcr = nil
     cleanup()
     busy = false
     setState("error", message)
@@ -179,10 +225,31 @@ local function run(sourcePath)
       math = wantMath,
       keepFurniture = keepFurniture,
     })
-    local accepted = noctalia.runAsync(args, onOcr, ocr.OCR_TIMEOUT_MS)
+    local command = ocr.buildOcrShellCommand(
+      args,
+      ocrTimeoutSeconds,
+      stdoutPath,
+      stderrPath,
+      exitPath
+    )
+    local accepted = noctalia.runAsync(command)
     if not accepted then
       fail(noctalia.tr("error.ocr_start"))
+      return
     end
+
+    pendingOcr = {
+      exitPath = exitPath,
+      stdoutPath = stdoutPath,
+      stderrPath = stderrPath,
+      deadline = noctalia.nowMs() + ocrTimeoutSeconds * 1000 + 15000,
+      onComplete = onOcr,
+      onTimeout = function()
+        fail(noctalia.tr("error.ocr_timeout", {
+          seconds = tostring(ocrTimeoutSeconds),
+        }))
+      end,
+    }
   end
 
   local function onCapture(result)
@@ -199,7 +266,9 @@ local function run(sourcePath)
 
   onOcr = function(result)
     if result.timedOut then
-      fail(noctalia.tr("error.ocr_timeout"))
+      fail(noctalia.tr("error.ocr_timeout", {
+        seconds = tostring(ocrTimeoutSeconds),
+      }))
     elseif (result.exitCode or 0) ~= 0 then
       fail(noctalia.tr("error.ocr_failed", { reason = failureReason(result) }))
     else
@@ -217,9 +286,6 @@ local function run(sourcePath)
           count = tostring(count),
           seconds = string.format("%.1f", seconds),
         }))
-        if result.stdoutTruncated then
-          noctalia.log("indra-ocr output was truncated at Noctalia's 1 MiB subprocess limit")
-        end
         if notifyEnabled then
           noctalia.notify(noctalia.tr("notify.done.title"), noctalia.tr("notify.done.body", {
             count = tostring(count),
@@ -240,13 +306,7 @@ local function run(sourcePath)
     return
   end
 
-  local dataDir = noctalia.pluginDataDir()
-  if dataDir == nil then
-    fail(noctalia.tr("error.no_data_dir"))
-    return
-  end
-
-  imagePath = dataDir .. "/screen-" .. tostring(noctalia.nowMs()) .. ".png"
+  imagePath = runDir .. "/screen.png"
   local focusedName = noctalia.focusedOutputName()
   local region = nil
   if excludeBar then
@@ -261,10 +321,37 @@ local function run(sourcePath)
   end
 end
 
+local function finishPendingOcr()
+  local pending = pendingOcr
+  if pending == nil then
+    return
+  end
+
+  if noctalia.fileExists(pending.exitPath) then
+    local code = ocr.parseExitCode(noctalia.readFile(pending.exitPath))
+    if code == nil then
+      return
+    end
+    local stdout = noctalia.readFile(pending.stdoutPath) or ""
+    local stderr = noctalia.readFile(pending.stderrPath) or ""
+    pendingOcr = nil
+    pending.onComplete({
+      exitCode = code,
+      stdout = stdout,
+      stderr = stderr,
+      timedOut = code == 124,
+    })
+  elseif noctalia.nowMs() >= pending.deadline then
+    pendingOcr = nil
+    pending.onTimeout()
+  end
+end
+
 render()
 
 function update()
   noctalia.setUpdateInterval(1000)
+  finishPendingOcr()
   if resetAt > 0 and noctalia.nowMs() >= resetAt then
     resetAt = 0
     if not busy then

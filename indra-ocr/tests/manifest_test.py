@@ -51,6 +51,37 @@ check(
     str(sorted(setting_keys)),
 )
 
+timeout_setting = next(
+    (item for item in settings if item.get("key") == "ocr_timeout"), None
+)
+check("settings: ocr timeout declared", timeout_setting is not None)
+check(
+    "settings: ocr timeout defaults to 300 seconds",
+    (timeout_setting or {}).get("default") == 300,
+    str((timeout_setting or {}).get("default")),
+)
+check(
+    "settings: ocr timeout has bounds",
+    (timeout_setting or {}).get("min") == 5
+    and (timeout_setting or {}).get("max") == 3600,
+    str(timeout_setting),
+)
+
+for removed in (
+    "ocr_engine",
+    "ocr_path",
+    "surya_gpu_layers",
+    "chandra_method",
+    "chandra_gpu_layers",
+    "chandra_api_base",
+    "install_missing_engines",
+):
+    check(
+        f"settings: {removed} removed",
+        removed not in setting_keys,
+        f"still declared: {sorted(setting_keys)}",
+    )
+
 scripts = sorted(ROOT.rglob("*.luau"))
 source = "\n".join(path.read_text() for path in scripts)
 
@@ -66,6 +97,16 @@ check(
     "settings: every declared key is read",
     setting_keys <= used_keys,
     f"unused: {sorted(setting_keys - used_keys)}",
+)
+
+check(
+    "manifest: no install panel",
+    "panel" not in manifest,
+    str(manifest.get("panel")),
+)
+check(
+    "manifest: no install panel entry",
+    not (ROOT / "install.luau").exists(),
 )
 
 module_path = ROOT / "lib" / "indra.luau"
@@ -89,14 +130,33 @@ check(
     used_translations <= set(translations),
     f"missing: {sorted(used_translations - set(translations))}",
 )
+check(
+    "translations: no unused keys",
+    set(translations) <= used_translations,
+    f"unused: {sorted(set(translations) - used_translations)}",
+)
 
 deps = set(manifest.get("dependencies", []))
 check("dependencies: indra-ocr", "indra-ocr" in deps, str(sorted(deps)))
 check("dependencies: grim", "grim" in deps, str(sorted(deps)))
 check(
+    "dependencies: no extra download tools",
+    deps == {"indra-ocr", "grim"},
+    str(sorted(deps)),
+)
+check(
     "dependencies: no image library needed",
     "imagemagick" not in deps,
     str(sorted(deps)),
+)
+
+check(
+    "source: no other OCR engines remain",
+    re.search(r"surya|chandra|llama", source, re.IGNORECASE) is None,
+)
+check(
+    "translations: no other OCR engines remain",
+    re.search(r"surya|chandra|llama", json.dumps(translations), re.IGNORECASE) is None,
 )
 
 check("readme: exists", (ROOT / "README.md").is_file())

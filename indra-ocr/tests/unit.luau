@@ -144,7 +144,50 @@ eq("first line: empty", ocr.firstLine(""), "")
 eq("first line: truncates", #ocr.firstLine(string.rep("x", 200)), 160)
 
 check("timeouts: capture is positive", ocr.CAPTURE_TIMEOUT_MS > 0)
-check("timeouts: ocr uses the 60s limit", ocr.OCR_TIMEOUT_MS == 60000)
+eq("timeout: default", ocr.ocrTimeoutSeconds(nil), 300)
+eq("timeout: configured value", ocr.ocrTimeoutSeconds(180), 180)
+eq("timeout: rounds", ocr.ocrTimeoutSeconds("90.6"), 91)
+eq("timeout: clamps low", ocr.ocrTimeoutSeconds(1), 5)
+eq("timeout: clamps high", ocr.ocrTimeoutSeconds(99999), 3600)
+
+eq("shell quote: plain", ocr.shellQuote("/tmp/a b.png"), "'/tmp/a b.png'")
+eq("shell quote: single quote", ocr.shellQuote("a'b"), "'a'\\''b'")
+eq("exit code: parse", ocr.parseExitCode("124\n"), 124)
+eq("exit code: invalid", ocr.parseExitCode("no"), nil)
+eq("exit code: empty", ocr.parseExitCode(nil), nil)
+check(
+  "ocr command: timeout and file redirects",
+  string.find(
+    ocr.buildOcrShellCommand(
+      { "indra-ocr", "/tmp/a b.png", "--format", "text" },
+      180,
+      "/tmp/o",
+      "/tmp/e",
+      "/tmp/x"
+    ),
+    "timeout 180 'indra-ocr' '/tmp/a b.png' '--format' 'text' > '/tmp/o' 2> '/tmp/e'; printf '%s' \"$?\" > '/tmp/x'",
+    1,
+    true
+  ) ~= nil
+)
+check(
+  "ocr command: timeout is clamped",
+  string.find(
+    ocr.buildOcrShellCommand({ "indra-ocr", "/tmp/a.png" }, 1, "/tmp/o", "/tmp/e", "/tmp/x"),
+    "timeout 5 ",
+    1,
+    true
+  ) ~= nil
+)
+check(
+  "ocr command: single quotes are escaped",
+  string.find(
+    ocr.buildOcrShellCommand({ "indra-ocr", "/tmp/a'b.png" }, 60, "/tmp/o", "/tmp/e", "/tmp/x"),
+    "'/tmp/a'\\''b.png'",
+    1,
+    true
+  ) ~= nil
+)
 
 if failures > 0 then
   error(string.format("%d test(s) failed", failures))

@@ -5,10 +5,57 @@
 
 local M = {}
 
--- noctalia.runAsync caps a command at 60s. give OCR the whole budget: a full
--- screen can take ten seconds or more on a busy machine.
 M.CAPTURE_TIMEOUT_MS = 15000
-M.OCR_TIMEOUT_MS = 60000
+M.DEFAULT_OCR_TIMEOUT_SECONDS = 300
+M.MIN_OCR_TIMEOUT_SECONDS = 5
+M.MAX_OCR_TIMEOUT_SECONDS = 3600
+
+-- Noctalia's runAsync callback caps a command at 60 seconds, so OCR runs as a
+-- detached shell command wrapped in `timeout` and the widget polls for its exit
+-- marker. Clamp the user setting to a sane range.
+function M.ocrTimeoutSeconds(value, fallback)
+  local seconds = tonumber(value)
+  if seconds == nil then
+    seconds = fallback or M.DEFAULT_OCR_TIMEOUT_SECONDS
+  end
+  seconds = math.floor(seconds + 0.5)
+  if seconds < M.MIN_OCR_TIMEOUT_SECONDS then
+    return M.MIN_OCR_TIMEOUT_SECONDS
+  end
+  if seconds > M.MAX_OCR_TIMEOUT_SECONDS then
+    return M.MAX_OCR_TIMEOUT_SECONDS
+  end
+  return seconds
+end
+
+function M.shellQuote(value)
+  return "'" .. tostring(value):gsub("'", "'\\''") .. "'"
+end
+
+-- Detached OCR command: stdout/stderr go to files, `timeout` enforces the
+-- configured limit, and the exit code lands in a marker file that update()
+-- polls. This avoids Noctalia's 60-second runAsync callback cap.
+function M.buildOcrShellCommand(args, timeoutSeconds, stdoutPath, stderrPath, exitPath)
+  local parts = { "timeout", tostring(M.ocrTimeoutSeconds(timeoutSeconds)) }
+  for _, arg in ipairs(args) do
+    parts[#parts + 1] = M.shellQuote(arg)
+  end
+  return table.concat(parts, " ")
+    .. " > "
+    .. M.shellQuote(stdoutPath)
+    .. " 2> "
+    .. M.shellQuote(stderrPath)
+    .. "; printf '%s' \"$?\" > "
+    .. M.shellQuote(exitPath)
+end
+
+function M.parseExitCode(raw)
+  local code = tostring(raw or ""):match("^%s*(%d+)%s*$")
+  if code == nil then
+    return nil
+  end
+  return tonumber(code)
+end
 
 function M.buildCaptureArgs(command, mode, outputName, destination, region)
   local args = { command }

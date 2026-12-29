@@ -6,7 +6,7 @@
 
 id          = "naresh/indra-ocr"
 name        = "Indra OCR"
-version     = "1.1.0"
+version     = "1.2.0"
 plugin_api  = 26
 author      = "naresh"
 license     = "MIT"
@@ -51,6 +51,15 @@ entry = "widget.luau"
   label_key       = "settings.indra_ocr_path.label"
   description_key = "settings.indra_ocr_path.description"
   default         = "indra-ocr"
+
+  [[widget.setting]]
+  key             = "ocr_timeout"
+  type            = "int"
+  label_key       = "settings.ocr_timeout.label"
+  description_key = "settings.ocr_timeout.description"
+  default         = 300
+  min             = 5
+  max             = 3600
 
   [[widget.setting]]
   key             = "grim_path"

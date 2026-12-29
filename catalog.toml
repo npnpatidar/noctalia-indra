@@ -1,7 +1,7 @@
 [[plugin]]
 id           = "naresh/indra-ocr"
 name         = "Indra OCR"
-version      = "1.1.0"
+version      = "1.2.0"
 author       = "naresh"
 license      = "MIT"
 icon         = "text-recognition"
